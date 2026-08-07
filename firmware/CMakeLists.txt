@@ -1,0 +1,38 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "transport/tcp.c"
+        "transport/protocol.c"
+        "transport/wifi.c"
+        "transport/ethernet.c"
+        "transport/commands.c"
+        "transport/heartbeat.c"
+        "transport/nvs.c"
+        "utils.c"
+        "hardware/pca9685.c"
+        "hardware/stimulation.c"
+        "hardware/pulse.c"
+        "hardware/ina237.c"
+        "hardware/ina237_experiment.c"
+        "hardware/impedance.c"
+        "hardware/log.c"
+        "hardware/battery.c"
+
+    INCLUDE_DIRS
+        "."
+        "transport"
+        "hardware"
+
+    PRIV_REQUIRES
+        "esp_wifi"
+        "esp_eth"
+        "esp_event"
+        "esp_netif"
+        "nvs_flash"
+        "freertos"
+        "lwip"
+        "esp_driver_i2c"
+        "esp_timer"
+        "esp_adc"
+        "esp_driver_gpio"
+)
