@@ -1,103 +1,132 @@
 #include "heartbeat.h"
+
 #include "stimulation.h"
-#include "utils.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
+
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 
 typedef struct {
-    uint16_t timeout_ms;
     int64_t last_seen_ms;
+    uint16_t timeout_ms;
     bool enabled;
     portMUX_TYPE lock;
 } heartbeat_state_t;
+
+static heartbeat_state_t s_heartbeat = {
+    .last_seen_ms = 0,
+    .timeout_ms = HEARTBEAT_DEFAULT_TIMEOUT_MS,
+    .enabled = false,
+    .lock = portMUX_INITIALIZER_UNLOCKED,
+};
+
+static TaskHandle_t s_heartbeat_task;
 
 static int64_t heartbeat_now_ms(void)
 {
     return esp_timer_get_time() / 1000;
 }
 
-static heartbeat_state_t s_heartbeat = {
-    .timeout_ms = HEARTBEAT_DEFAULT_TIMEOUT_MS, .last_seen_ms = 0,
-    .enabled = false, .lock = portMUX_INITIALIZER_UNLOCKED,
-};
+static bool heartbeat_expire(void) {
+    const int64_t now_ms = heartbeat_now_ms();
+    bool expired = false;
 
-void heartbeat_init(void)
-{
-    int64_t now = heartbeat_now_ms();
-    portENTER_CRITICAL(&s_heartbeat.lock);
+    taskENTER_CRITICAL(&s_heartbeat.lock);
+
+    if (s_heartbeat.enabled && now_ms - s_heartbeat.last_seen_ms >= s_heartbeat.timeout_ms) {
+        s_heartbeat.enabled = false;
+        expired = true;
+    }
+
+    taskEXIT_CRITICAL(&s_heartbeat.lock);
+
+    return expired;
+}
+
+void heartbeat_init(void) {
+    const int64_t now_ms = heartbeat_now_ms();
+
+    taskENTER_CRITICAL(&s_heartbeat.lock);
+
     s_heartbeat.timeout_ms = HEARTBEAT_DEFAULT_TIMEOUT_MS;
-    s_heartbeat.last_seen_ms = now;
+    s_heartbeat.last_seen_ms = now_ms;
     s_heartbeat.enabled = true;
-    portEXIT_CRITICAL(&s_heartbeat.lock);
+
+    taskEXIT_CRITICAL(&s_heartbeat.lock);
 }
 
-void heartbeat_stop(void)
-{
-    portENTER_CRITICAL(&s_heartbeat.lock);
+void heartbeat_stop(void) {
+    taskENTER_CRITICAL(&s_heartbeat.lock);
+
     s_heartbeat.enabled = false;
-    portEXIT_CRITICAL(&s_heartbeat.lock);
+
+    taskEXIT_CRITICAL(&s_heartbeat.lock);
 }
 
-void heartbeat_feed(void)
+bool heartbeat_is_active(void)
 {
-    int64_t now = heartbeat_now_ms();
-    portENTER_CRITICAL(&s_heartbeat.lock);
-    s_heartbeat.last_seen_ms = now;
-    portEXIT_CRITICAL(&s_heartbeat.lock);
+    bool active;
+
+    taskENTER_CRITICAL(&s_heartbeat.lock);
+    active = s_heartbeat.enabled;
+    taskEXIT_CRITICAL(&s_heartbeat.lock);
+
+    return active;
 }
 
-bool heartbeat_get_command(int socket, uint8_t seq_id, const request_t *request)
-{
-    if (request == NULL) return false;
-    if (request->payload_length != 0) return protocol_send_error(socket, seq_id, RESULT_INVALID_LENGTH);
-    return protocol_send_ack(socket, seq_id);
+bool heartbeat_feed(void) {
+    const int64_t now_ms = heartbeat_now_ms();
+    bool accepted;
+
+    taskENTER_CRITICAL(&s_heartbeat.lock);
+
+    accepted = s_heartbeat.enabled;
+    if (accepted) {
+        s_heartbeat.last_seen_ms = now_ms;
+    }
+
+    taskEXIT_CRITICAL(&s_heartbeat.lock);
+
+    return accepted;
 }
 
-bool heartbeat_set_command(int socket, uint8_t seq_id, const request_t *request)
-{
-    uint16_t timeout_ms;
-
-    if (request == NULL) return false;
-    if (request->payload_length != HEARTBEAT_SET_PAYLOAD_SIZE) return protocol_send_error(socket, seq_id, RESULT_INVALID_LENGTH);
-    timeout_ms = read_u16(&request->payload[0]);
-    if (timeout_ms < HEARTBEAT_MIN_TIMEOUT_MS) return protocol_send_error(socket, seq_id, RESULT_INVALID_PARAM);
-
-    portENTER_CRITICAL(&s_heartbeat.lock);
+void heartbeat_set_timeout(uint16_t timeout_ms) {
+    taskENTER_CRITICAL(&s_heartbeat.lock);
     s_heartbeat.timeout_ms = timeout_ms;
-    portEXIT_CRITICAL(&s_heartbeat.lock);
-    return protocol_send_ack(socket, seq_id);
+    taskEXIT_CRITICAL(&s_heartbeat.lock);
 }
 
 static void heartbeat_task(void *arg)
 {
-    bool enabled;
-    int64_t last_seen_ms;
-    uint16_t timeout_ms;
-
     (void)arg;
-    esp_task_wdt_add(NULL);
+    (void)esp_task_wdt_add(NULL);
+
     for (;;) {
-        esp_task_wdt_reset();
+        (void)esp_task_wdt_reset();
         vTaskDelay(pdMS_TO_TICKS(HEARTBEAT_TASK_TICK_MS));
 
-        portENTER_CRITICAL(&s_heartbeat.lock);
-        enabled = s_heartbeat.enabled;
-        last_seen_ms = s_heartbeat.last_seen_ms;
-        timeout_ms = s_heartbeat.timeout_ms;
-        portEXIT_CRITICAL(&s_heartbeat.lock);
-
-        if (!enabled) continue;
-        if (heartbeat_now_ms() - last_seen_ms > timeout_ms) {
+        if (heartbeat_expire()) {
             stimulation_stop_all();
-            heartbeat_stop();
         }
     }
 }
 
-void heartbeat_start(void)
+bool heartbeat_start(void)
 {
-    xTaskCreatePinnedToCore(heartbeat_task, "heartbeat", HEARTBEAT_TASK_STACK_SIZE, NULL,
-        HEARTBEAT_TASK_PRIORITY, NULL, HEARTBEAT_TASK_CORE);
+    if (s_heartbeat_task != NULL) {
+        return true;
+    }
+
+    const BaseType_t result = xTaskCreatePinnedToCore(heartbeat_task, "heartbeat",
+            HEARTBEAT_TASK_STACK_SIZE, NULL, 
+            HEARTBEAT_TASK_PRIORITY, &s_heartbeat_task, HEARTBEAT_TASK_CORE);
+
+    if (result != pdPASS) {
+        s_heartbeat_task = NULL;
+        return false;
+    }
+
+    return true;
 }

@@ -1,5 +1,5 @@
 #include "tcp.h"
-#include "commands.h"
+#include "command_handler.h"
 #include "heartbeat.h"
 #include "protocol.h"
 #include "stimulation.h"
@@ -13,14 +13,10 @@
 static SemaphoreHandle_t s_client_slot;
 
 static bool tcp_set_socket_timeouts(int socket_fd);
-static bool tcp_process_frame(int socket_fd, const protocol_frame_t *frame);
 static void tcp_client_task(void *arg);
 
-static void tcp_server_task(void *arg) 
-{
-    
+static void tcp_server_task(void *arg)  {
     (void)arg;
-    
     int server_socket_fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     
     if (server_socket_fd < 0) {
@@ -60,52 +56,61 @@ static void tcp_server_task(void *arg)
     }
 }
 
-static void tcp_client(int socket_fd) 
-{
+static void tcp_client(int socket_fd)  {
+    protocol_rx_state_t rx_state;
+    protocol_frame_t frame;
+
     tcp_set_socket_timeouts(socket_fd);
+    protocol_rx_init(&rx_state);
     heartbeat_init();
 
     while (true) {
-
-        protocol_frame_t frame;
-        protocol_recv_result_t receive_result = protocol_receive_frame(socket_fd, &frame);
+        protocol_recv_result_t receive_result = protocol_receive_frame(socket_fd, &rx_state, &frame);
         
         if (receive_result == PROTOCOL_RECV_WAIT) {
+            if (!heartbeat_is_active()) {
+                break;
+            }
+
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
 
-        if (receive_result == PROTOCOL_RECV_CLOSED) break;
         if (receive_result != PROTOCOL_RECV_OK) break;
-        if (!tcp_process_frame(socket_fd, &frame)) break;
+        request_t request;
+        result_t result = protocol_parse_request(&frame, &request);
+        if (result != RESULT_OK) {
+            if (!protocol_send_error(socket_fd, frame.seq_id, result)) break;
+            continue;
+        }
+        if (!command_handler(socket_fd, &request)) break;
     }
 }
 
-void tcp_server_start(void) 
-{
+void tcp_server_start(void)  {
     s_client_slot = xSemaphoreCreateBinary();
-    if (s_client_slot == NULL) return;
+    if (s_client_slot == NULL) {
+        return;
+    }
     xSemaphoreGive(s_client_slot);
-    heartbeat_start();
-    if (xTaskCreatePinnedToCore(tcp_server_task, "tcp_server", TRANSPORT_TASK_STACK_SIZE, NULL, 
-        TRANSPORT_TASK_PRIORITY, NULL, TRANSPORT_TASK_CORE) != pdPASS) return;
+
+    if (!heartbeat_start()) {
+        vSemaphoreDelete(s_client_slot);
+        s_client_slot = NULL;
+        return;
+    }
+
+    if (xTaskCreatePinnedToCore(tcp_server_task, "tcp_server", TRANSPORT_TASK_STACK_SIZE, NULL,
+        TRANSPORT_TASK_PRIORITY, NULL, TRANSPORT_TASK_CORE) != pdPASS) {
+        vSemaphoreDelete(s_client_slot);
+        s_client_slot = NULL;
+    }
 }
 
-static bool tcp_set_socket_timeouts(int socket_fd) 
-{
+static bool tcp_set_socket_timeouts(int socket_fd)  {
     struct timeval receive_timeout = {.tv_usec = TCP_CLIENT_RECV_TIMEOUT_MS * 1000};
     struct timeval send_timeout = {.tv_usec = TCP_CLIENT_SEND_TIMEOUT_MS * 1000};
-    return setsockopt(socket_fd, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout, sizeof(receive_timeout)) == 0 &&
-           setsockopt(socket_fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout)) == 0;
-}
-
-static bool tcp_process_frame(int socket_fd, const protocol_frame_t *frame) 
-{
-    request_t request;
-    if (frame->msg_type != MSG_TYPE_COMMAND) return protocol_send_error(socket_fd, frame->seq_id, RESULT_INVALID_TYPE);
-    if (!protocol_parse_request(frame, &request)) return protocol_send_error(socket_fd, frame->seq_id, RESULT_INVALID_LENGTH);
-    heartbeat_feed();
-    return command_handler(socket_fd, &request);
+    return setsockopt(socket_fd, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout, sizeof(receive_timeout)) == 0 && setsockopt(socket_fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout)) == 0;
 }
 
 static void tcp_client_task(void *arg) 

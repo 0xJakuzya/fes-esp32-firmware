@@ -3,27 +3,31 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "driver/i2c_master.h"
+#include "tca9548a.h"
 
-#define INA237_I2C_ADDR         0x40
-#define INA237_I2C_FREQ_HZ      400000
-#define INA237_I2C_TIMEOUT_MS   10
-#define INA237_SHUNT_OHMS       0.51f
-#define INA237_ADCRANGE_40MV    (1 << 4)
-#define INA237_VSHUNT_LSB_UV    1.25f
+#define INA237_CHANNEL_COUNT       8
+#define INA237_I2C_ADDR            0x40
+#define INA237_I2C_FREQ_HZ         400000
+#define INA237_I2C_TIMEOUT_MS      10
 
-#define INA237_REG_CONFIG       0x00
-#define INA237_REG_ADC_CONFIG   0x01
-#define INA237_REG_VSHUNT       0x04
-#define INA237_REG_MFG_ID       0x3E  
-#define INA237_CONFIG_DEFAULT   INA237_ADCRANGE_40MV
-#define INA237_ADC_CONFIG       0xA140
-#define INA237_ADC_CONFIG_FAST  0xA000
+#define INA237_SHUNT_MILLIOHMS     500
+#define INA237_CURRENT_LSB_UA      10
 
-bool ina237_init(void);
-bool ina237_set_adc_config(uint16_t adc_config);
-float ina237_vshunt_raw_to_current(int32_t raw);
-bool ina237_read_current(float *current_a);
-bool ina237_read_vshunt_raw(int16_t *raw);
-bool ina237_read_mfg_id(uint16_t *id);
+#define INA237_ADC_CONFIG_FAST     0xA000
+#define INA237_DIAG_CNVRF          (1u << 1)
+
+typedef struct {
+    i2c_master_dev_handle_t device;
+    tca9548a_t *mux;
+    bool ready;
+} ina237_t;
+
+bool ina237_init(ina237_t *ina, tca9548a_t *mux);
+bool ina237_set_adc_config(ina237_t *ina, uint8_t channel, uint16_t adc_config);
+bool ina237_read_vshunt_raw(ina237_t *ina, uint8_t channel, int16_t *raw);
+int32_t ina237_raw_to_current_ua(int16_t raw);
+bool ina237_read_current_ua(ina237_t *ina, uint8_t channel, int32_t *current_ua);
+bool ina237_read_diag_alrt(ina237_t *ina, uint8_t channel, uint16_t *flags);
 
 #endif
