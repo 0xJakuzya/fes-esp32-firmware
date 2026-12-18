@@ -1,12 +1,12 @@
 #include "init.h"
 
 #include <stddef.h>
+#include "freertos/FreeRTOS.h"
 #include "driver/gpio.h"
 #include "i2c.h"
 #include "ina237.h"
 #include "mcp23s17.h"
 #include "mcp4728.h"
-#include "tca9548a.h"
 
 #define DAC_1_ADDRESS 0x60
 #define DAC_2_ADDRESS 0x61
@@ -34,12 +34,12 @@ static const hardware_gpio_t s_board = {
 
 static mcp4728_t s_dac_1;
 static mcp4728_t s_dac_2;
-static tca9548a_t s_tca;
 static ina237_t s_ina;
 static mcp23s17_t s_mcp;
 static spi_device_handle_t s_spi;
 static bool s_attempted;
 static bool s_ready;
+static bool s_acquired;
 static hardware_error_t s_error = HARDWARE_ERROR_NONE;
 
 static bool hardware_fail(hardware_error_t error)
@@ -67,21 +67,10 @@ bool hardware_init(void)
     if (!mcp4728_init(&s_dac_2, DAC_2_ADDRESS)) {
         return hardware_fail(HARDWARE_ERROR_DAC_2);
     }
-    if (!tca9548a_init(&s_tca)) {
-        return hardware_fail(HARDWARE_ERROR_TCA);
-    }
-    if (!ina237_init(&s_ina, &s_tca)) {
-        return hardware_fail(HARDWARE_ERROR_INA);
-    }
     if (!mcp23s17_spi_open(
             s_board.spi_sck, s_board.spi_mosi, s_board.spi_miso,
             s_board.spi_cs, &s_spi)) {
         return hardware_fail(HARDWARE_ERROR_SPI);
-    }
-
-    if (!mcp23s17_reset_release() || !mcp23s17_init(&s_mcp, s_spi) ||
-        !mcp23s17_check(&s_mcp)) {
-        return hardware_fail(HARDWARE_ERROR_MCP);
     }
 
     s_error = HARDWARE_ERROR_NONE;
@@ -92,12 +81,17 @@ bool hardware_init(void)
 bool hardware_is_ready(void)
 {
     return s_ready && s_error == HARDWARE_ERROR_NONE &&
-        s_mcp.ready && s_ina.ready && !mcp23s17_faulted();
+        !mcp23s17_faulted();
+}
+
+bool hardware_refresh_guard(void)
+{
+    return mcp23s17_refresh_guard();
 }
 
 bool hardware_check_mcp(void)
 {
-    if (!hardware_is_ready()) {
+    if (!hardware_is_ready() || !s_acquired) {
         return false;
     }
 
@@ -110,7 +104,7 @@ bool hardware_check_mcp(void)
 hardware_error_t hardware_set_dac_code(uint8_t channel, uint16_t code)
 {
     const bool first_dac = channel < MCP4728_OUTPUT_COUNT;
-    const mcp4728_t *dac = first_dac ? &s_dac_1 : &s_dac_2;
+    mcp4728_t *dac = first_dac ? &s_dac_1 : &s_dac_2;
     uint8_t output = (uint8_t)(channel % MCP4728_OUTPUT_COUNT);
 
     if (channel >= 2 * MCP4728_OUTPUT_COUNT || !mcp4728_set_code(dac, output, code)) {
@@ -119,38 +113,33 @@ hardware_error_t hardware_set_dac_code(uint8_t channel, uint16_t code)
     return HARDWARE_ERROR_NONE;
 }
 
-bool hardware_set_outputs(uint8_t changed, uint8_t push, uint8_t pull)
+bool hardware_set_outputs(uint8_t changed, uint8_t next_a, uint8_t next_b,
+                          const uint16_t *width_us, uint64_t *written_us)
 {
-    if (!hardware_is_ready()) {
+    if (!hardware_is_ready() || !s_acquired) {
         return false;
     }
 
-    if (!mcp23s17_set_outputs(&s_mcp, changed, push, pull)) {
-        return hardware_fail(HARDWARE_ERROR_MCP);
-    }
-
-    return hardware_is_ready();
+    return mcp23s17_set_outputs(&s_mcp, changed, next_a, next_b, width_us, written_us);
 }
 
 bool hardware_read_current_ua(uint8_t channel, int32_t *current_ua)
 {
-    if (channel >= INA237_CHANNEL_COUNT || current_ua == NULL ||
-        !hardware_is_ready()) {
-        return false;
-    }
+    return hardware_is_ready() && ina237_read_current_ua(&s_ina, channel, current_ua);
+}
 
-    int32_t sample;
-    if (!ina237_read_current_ua(&s_ina, channel, &sample)) {
-        return hardware_fail(HARDWARE_ERROR_INA);
-    }
-
-    *current_ua = sample;
-    return true;
+void hardware_hold_outputs(void)
+{
+    mcp23s17_reset_hold(&s_mcp);
 }
 
 void hardware_block_outputs(hardware_error_t error)
 {
-    mcp23s17_reset_hold(&s_mcp);
+    hardware_hold_outputs();
+    if (s_acquired) {
+        spi_device_release_bus(s_spi);
+        s_acquired = false;
+    }
     s_ready = false;
     if (s_error == HARDWARE_ERROR_NONE) {
         s_error = error;
@@ -166,15 +155,15 @@ void hardware_block_outputs(hardware_error_t error)
     }
 }
 
-bool hardware_rearm_outputs(void)
+bool hardware_prepare_outputs(void)
 {
-    if (!s_attempted || s_ready || s_error != HARDWARE_ERROR_NONE ||
+    if (!s_attempted || s_acquired || s_error != HARDWARE_ERROR_NONE ||
         mcp23s17_faulted() || s_spi == NULL ||
-        s_dac_1.device == NULL || s_dac_2.device == NULL ||
-        s_tca.device == NULL || !s_ina.ready) {
+        s_dac_1.device == NULL || s_dac_2.device == NULL) {
         return false;
     }
 
+    mcp23s17_reset_hold(&s_mcp);
     if (!mcp4728_zero_all(&s_dac_1)) {
         return hardware_fail(HARDWARE_ERROR_DAC_1);
     }
@@ -182,12 +171,23 @@ bool hardware_rearm_outputs(void)
         return hardware_fail(HARDWARE_ERROR_DAC_2);
     }
 
-    if (!mcp23s17_reset_release() || !mcp23s17_init(&s_mcp, s_spi) ||
-        !mcp23s17_check(&s_mcp)) {
+    s_ready = true;
+    return true;
+}
+
+bool hardware_enable_outputs(void)
+{
+    if (!hardware_is_ready() || s_acquired) {
+        return false;
+    }
+    if (spi_device_acquire_bus(s_spi, portMAX_DELAY) != ESP_OK) {
+        return hardware_fail(HARDWARE_ERROR_SPI);
+    }
+    s_acquired = true;
+    if (!mcp23s17_reset_release() || !mcp23s17_init(&s_mcp, s_spi)) {
         return hardware_fail(HARDWARE_ERROR_MCP);
     }
 
-    s_ready = true;
     return hardware_is_ready();
 }
 

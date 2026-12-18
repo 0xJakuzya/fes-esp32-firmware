@@ -55,6 +55,10 @@ static result_t command_validator(const request_t *request) {
         default:
             return RESULT_UNKNOWN_CMD;
     }
+    if ((request->command_id == START_CHANNEL || request->command_id == STOP_CHANNEL ||
+         request->command_id == SET_CHANNEL_PARAM) && payload[0] == FES_ALL_CHANNELS) {
+        return RESULT_OK;
+    }
     return payload[0] < FES_CHANNEL_COUNT ? RESULT_OK : RESULT_INVALID_PARAM;
 }
 

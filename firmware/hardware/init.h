@@ -20,10 +20,14 @@ bool hardware_init(void);
 bool hardware_is_ready(void);
 bool hardware_check_mcp(void);
 hardware_error_t hardware_set_dac_code(uint8_t channel, uint16_t code);
-bool hardware_set_outputs(uint8_t changed, uint8_t push, uint8_t pull);
+bool hardware_set_outputs(uint8_t changed, uint8_t next_a, uint8_t next_b,
+                          const uint16_t *width_us, uint64_t *written_us);
 bool hardware_read_current_ua(uint8_t channel, int32_t *current_ua);
+void hardware_hold_outputs(void);
 void hardware_block_outputs(hardware_error_t error);
-bool hardware_rearm_outputs(void);
+bool hardware_prepare_outputs(void);
+bool hardware_enable_outputs(void);
+bool hardware_refresh_guard(void);
 hardware_error_t hardware_last_error(void);
 
 #endif

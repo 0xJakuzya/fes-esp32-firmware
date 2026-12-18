@@ -41,6 +41,7 @@ void mcp23s17_reset_hold(mcp23s17_t *chip);
 
 /** Возвращает true после ошибки SPI, таймаута или неверного чтения регистров. */
 bool mcp23s17_faulted(void);
+bool mcp23s17_refresh_guard(void);
 
 /**
  * Создаёт SPI2-шину и устройство MCP23S17, не меняя состояние RESET#.
@@ -72,9 +73,10 @@ bool mcp23s17_check_reset_state(spi_device_handle_t spi);
 
 /**
  * Обновляет PUSH/PULL каналов в changed под контролем таймера SPI.
- * Это запись без подтверждения от MCP; чтение выполняют отдельно.
+ * Читает GPIO после записи и контролирует срок подтверждения OFF.
  */
-bool mcp23s17_set_outputs(mcp23s17_t *chip, uint8_t changed, uint8_t push, uint8_t pull);
+bool mcp23s17_set_outputs(mcp23s17_t *chip, uint8_t changed, uint8_t next_a, uint8_t next_b,
+                          const uint16_t *width_us, uint64_t *written_us);
 bool mcp23s17_zero_ports(mcp23s17_t *chip);
 
 /**

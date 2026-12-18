@@ -2,7 +2,6 @@ host = "192.168.20.15"
 port = 8000
 timeout = 1.0
 heartbeat_interval = 1.0
-command_delay = 0.025
 channels = 8
 
 msg_command = 0xCC

@@ -11,10 +11,11 @@
 typedef struct {
     i2c_master_dev_handle_t device;
     uint8_t address;
+    uint16_t codes[MCP4728_OUTPUT_COUNT];
 } mcp4728_t;
 
 bool mcp4728_init(mcp4728_t *dac, uint8_t address);
-bool mcp4728_set_code(const mcp4728_t *dac, uint8_t output, uint16_t code);
+bool mcp4728_set_code(mcp4728_t *dac, uint8_t output, uint16_t code);
 bool mcp4728_zero_all(mcp4728_t *dac);
 
 #endif

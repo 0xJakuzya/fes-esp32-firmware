@@ -14,7 +14,7 @@ idf_component_register(
         "hardware/mcp23s17.c"
         "hardware/tca9548a.c"
         "hardware/init.c"
-        "hardware/stimulation.c"
+        "hardware/stimulation.cpp"
         "hardware/ina237.c"
         "hardware/battery.c"
 

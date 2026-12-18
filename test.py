@@ -37,7 +37,7 @@ class Client:
         if remaining > 0:
             sleep(remaining)
         self.sock.sendall(bytes((config.msg_command, seq, len(body))) + body)
-        self.next_send = monotonic() + config.command_delay
+        self.next_send = monotonic()
         
         msg_type, reply_seq, size = receive_exact(self.sock, 3)
 
@@ -67,7 +67,7 @@ class Client:
 
     def set_channel(self, ch, current, freq, width):
         self.ack(config.set_channel_param, struct.pack("<BHBH", ch, current, freq, width), ch)
-        print(f"CH {ch}: set {current / 100:.2f} mA, {freq} Hz, {width} us")
+        print(f"CH {'all' if ch == 0xFF else ch}: set {current / 100:.2f} mA, {freq} Hz, {width} us")
 
     def get_channel(self, ch):
         payload = self.send_command(config.get_channel_param, bytes((ch,)))
@@ -89,6 +89,9 @@ def channel(value):
         raise ValueError(f"Channel must be 0..{config.channels - 1}")
     return ch
 
+def command_channel(value):
+    return 0xFF if value == "all" else channel(value)
+
 def selected_channels(value):
     return range(config.channels) if value == "all" else (channel(value),)
 
@@ -99,7 +102,7 @@ def run_command(client, line):
 
     name, *params = args
     if name == "set" and len(params) == 4:
-        channels = selected_channels(params[0])
+        ch = command_channel(params[0])
         current = Decimal(params[1]) * 100
         freq, width = map(int, params[2:])
 
@@ -109,21 +112,19 @@ def run_command(client, line):
         if not 1 <= freq <= 100 or not 100 <= width <= 300:
             raise ValueError("Frequency: 1..100 Hz, width: 100..300 us")
         
-        for ch in channels:
-            try:
-                client.set_channel(ch, int(current), freq, width)
-            except DeviceError as err:
-                print(f"CH {ch}: {err}")
+        try:
+            client.set_channel(ch, int(current), freq, width)
+        except DeviceError as err:
+            print(f"CH {params[0]}: {err}")
 
     elif name in ("start", "stop") and len(params) == 1:
-        channels = selected_channels(params[0])
+        ch = command_channel(params[0])
         command = config.start_channel if name == "start" else config.stop_channel
-        for ch in channels:
-            try:
-                client.ack(command, bytes((ch,)), ch)
-                print(f"CH {ch}: {name} OK")
-            except DeviceError as err:
-                print(f"CH {ch}: {err}")
+        try:
+            client.ack(command, bytes((ch,)), ch)
+            print(f"CH {params[0]}: {name} OK")
+        except DeviceError as err:
+            print(f"CH {params[0]}: {err}")
 
     elif name == "get" and len(params) == 1:
         for ch in selected_channels(params[0]):

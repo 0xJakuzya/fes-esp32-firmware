@@ -1,5 +1,6 @@
 #include "mcp4728.h"
 #include <stddef.h>
+#include <string.h>
 #include "i2c.h"
 
 #define MCP4728_I2C_HZ       400000
@@ -18,7 +19,7 @@ static bool mcp4728_matches_code(const mcp4728_t *dac, const uint8_t *data,
         data[reg + 2] == (uint8_t)code;
 }
 
-static bool mcp4728_verify_zero_locked(const mcp4728_t *dac) {
+static bool mcp4728_verify_locked(const mcp4728_t *dac, const uint16_t *codes) {
     uint8_t data[MCP4728_READ_SIZE];
 
     if (i2c_master_receive(dac->device, data, sizeof(data), MCP4728_TIMEOUT_MS) != ESP_OK) {
@@ -29,12 +30,11 @@ static bool mcp4728_verify_zero_locked(const mcp4728_t *dac) {
         size_t reg = (size_t)output * 6;
         size_t eeprom = reg + 3;
 
-        if (!mcp4728_matches_code(dac, data, output, 0)) {
+        if (!mcp4728_matches_code(dac, data, output, codes[output])) {
             return false;
         }
 
-        if ((data[eeprom] & 0x07) != (dac->address & 0x07) ||
-            (data[eeprom + 1] & 0x0F) != 0 ||
+        if ((data[eeprom + 1] & 0x0F) != 0 ||
             data[eeprom + 2] != 0) {
             return false;
         }
@@ -61,8 +61,12 @@ bool mcp4728_zero_all(mcp4728_t *dac) {
         return false;
     }
 
+    const uint16_t zero[MCP4728_OUTPUT_COUNT] = {0};
     bool ok = i2c_master_transmit(dac->device, data, sizeof(data), MCP4728_TIMEOUT_MS) == ESP_OK &&
-        mcp4728_verify_zero_locked(dac);
+        mcp4728_verify_locked(dac, zero);
+    if (ok) {
+        memset(dac->codes, 0, sizeof(dac->codes));
+    }
 
     i2c_unlock();
     return ok;
@@ -94,7 +98,7 @@ bool mcp4728_init(mcp4728_t *dac, uint8_t address)
     return true;
 }
 
-bool mcp4728_set_code(const mcp4728_t *dac, uint8_t output, uint16_t code)
+bool mcp4728_set_code(mcp4728_t *dac, uint8_t output, uint16_t code)
 {
     if (dac == NULL || dac->device == NULL || output >= MCP4728_OUTPUT_COUNT || code > MCP4728_MAX_CODE) {
         return false;
@@ -110,10 +114,14 @@ bool mcp4728_set_code(const mcp4728_t *dac, uint8_t output, uint16_t code)
         return false;
     }
 
-    uint8_t readback[MCP4728_READ_SIZE];
+    uint16_t expected[MCP4728_OUTPUT_COUNT];
+    memcpy(expected, dac->codes, sizeof(expected));
+    expected[output] = code;
     bool ok = i2c_master_transmit(dac->device, data, sizeof(data), MCP4728_TIMEOUT_MS) == ESP_OK &&
-        i2c_master_receive(dac->device, readback, sizeof(readback), MCP4728_TIMEOUT_MS) == ESP_OK &&
-        mcp4728_matches_code(dac, readback, output, code);
+        mcp4728_verify_locked(dac, expected);
+    if (ok) {
+        dac->codes[output] = code;
+    }
     i2c_unlock();
     return ok;
 }
